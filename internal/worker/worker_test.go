@@ -614,6 +614,67 @@ func TestWorker_sendTemplateMessage_HeaderParamsFallbackToTemplateParams(t *test
 	assert.Equal(t, "season", params["parameter_name"])
 }
 
+// Dynamic URL and COPY_CODE buttons are sent as button components using the
+// recipient's ButtonParams (#574). Indices that point at buttons which take no
+// value (quick reply, static URL) are dropped instead of being sent to Meta as
+// a bogus URL parameter.
+func TestWorker_sendTemplateMessage_ButtonParams(t *testing.T) {
+	w := testWorker(t)
+
+	var capturedBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"messages": []map[string]any{{"id": "wamid.btn-params"}},
+		})
+	}))
+	defer server.Close()
+	w.WhatsApp = whatsapp.NewWithBaseURL(w.Log, server.URL)
+
+	account := &models.WhatsAppAccount{PhoneID: "123", BusinessID: "456", AccessToken: "token", APIVersion: "v21.0"}
+	template := &models.Template{
+		Name:        "tpl_button_params",
+		Language:    "en",
+		BodyContent: "Your order is on the way",
+		Buttons: models.JSONBArray{
+			map[string]any{"type": "URL", "text": "Track", "url": "https://x.com/{{1}}"},
+			map[string]any{"type": "QUICK_REPLY", "text": "Stop"},
+			map[string]any{"type": "URL", "text": "Shop", "url": "https://shop.test"},
+			map[string]any{"type": "COPY_CODE", "text": "Copy code"},
+		},
+	}
+	recipient := &models.BulkMessageRecipient{
+		PhoneNumber: "1234567890",
+		ButtonParams: models.JSONB{
+			"0": "abc",
+			"1": "ignored",
+			"2": "ignored",
+			"3": "SAVE20",
+		},
+	}
+
+	_, err := w.sendTemplateMessage(context.Background(), account, template, recipient, "", "")
+	require.NoError(t, err)
+
+	var buttons []map[string]any
+	components, _ := capturedBody["template"].(map[string]any)["components"].([]any)
+	for _, c := range components {
+		if m := c.(map[string]any); m["type"] == "button" {
+			buttons = append(buttons, m)
+		}
+	}
+	require.Len(t, buttons, 2, "only the dynamic URL and COPY_CODE buttons get a component")
+
+	assert.Equal(t, "url", buttons[0]["sub_type"])
+	assert.Equal(t, "0", buttons[0]["index"])
+	assert.Equal(t, "abc", buttons[0]["parameters"].([]any)[0].(map[string]any)["text"])
+
+	assert.Equal(t, "copy_code", buttons[1]["sub_type"])
+	assert.Equal(t, "3", buttons[1]["index"])
+	assert.Equal(t, "SAVE20", buttons[1]["parameters"].([]any)[0].(map[string]any)["coupon_code"])
+}
+
 func TestWorker_sendTemplateMessage_NoParams(t *testing.T) {
 	w := testWorker(t)
 
@@ -1172,17 +1233,13 @@ func TestWorker_HandleRecipientJob_StoresHeaderAndButtons(t *testing.T) {
 }
 
 // A null header param must be skipped when sending, as it is in the stored
-// chat copy, so both use the template params. A URL button whose variable
-// isn't filled is stored without its URL, so the chat doesn't link to it.
-func TestWorker_HandleRecipientJob_NullHeaderParamAndUnfilledURL(t *testing.T) {
+// chat copy, so both use the template params.
+func TestWorker_HandleRecipientJob_NullHeaderParam(t *testing.T) {
 	w := testWorker(t)
 	org, account, template, campaign, recipient := createTestCampaignData(t, w)
 
 	template.HeaderType = "TEXT"
 	template.HeaderContent = "Hi {{1}}"
-	template.Buttons = models.JSONBArray{
-		map[string]any{"type": "URL", "text": "Track", "url": "https://shop.test/o/{{1}}"},
-	}
 	require.NoError(t, w.DB.Save(template).Error)
 
 	var sent []byte
@@ -1214,9 +1271,99 @@ func TestWorker_HandleRecipientJob_NullHeaderParamAndUnfilledURL(t *testing.T) {
 	var message models.Message
 	require.NoError(t, w.DB.Where("template_name = ?", template.Name).First(&message).Error)
 	assert.Equal(t, "Hi John", message.InteractiveData["header"])
+}
+
+// The chat bubble of a campaign message shows the resolved link of a dynamic
+// URL button, and the same value goes to Meta (#574).
+func TestWorker_HandleRecipientJob_ButtonParamsResolveURL(t *testing.T) {
+	w := testWorker(t)
+	org, account, template, campaign, recipient := createTestCampaignData(t, w)
+
+	template.Buttons = models.JSONBArray{
+		map[string]any{"type": "URL", "text": "Track", "url": "https://shop.test/o/{{1}}"},
+	}
+	require.NoError(t, w.DB.Save(template).Error)
+
+	var sent []byte
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		sent, _ = io.ReadAll(r.Body)
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"messages": []map[string]any{{"id": "wamid.btn1"}},
+		})
+	}))
+	defer server.Close()
+	require.NoError(t, w.DB.Model(account).Update("api_version", "v21.0").Error)
+	w.WhatsApp = whatsapp.NewWithBaseURL(w.Log, server.URL)
+
+	job := &queue.RecipientJob{
+		CampaignID:     campaign.ID,
+		RecipientID:    recipient.ID,
+		OrganizationID: org.ID,
+		PhoneNumber:    recipient.PhoneNumber,
+		RecipientName:  recipient.RecipientName,
+		TemplateParams: recipient.TemplateParams,
+		ButtonParams:   models.JSONB{"0": "TRK-9"},
+	}
+	require.NoError(t, w.HandleRecipientJob(context.Background(), job))
+
+	assert.Contains(t, string(sent), `"sub_type":"url"`)
+	assert.Contains(t, string(sent), `"text":"TRK-9"`)
+
+	var message models.Message
+	require.NoError(t, w.DB.Where("template_name = ?", template.Name).First(&message).Error)
 	buttons, ok := message.InteractiveData["buttons"].([]any)
 	require.True(t, ok)
 	require.Len(t, buttons, 1)
-	_, hasURL := buttons[0].(map[string]any)["url"]
-	assert.False(t, hasURL)
+	assert.Equal(t, "https://shop.test/o/TRK-9", buttons[0].(map[string]any)["url"])
+}
+
+// A recipient with no value for a dynamic URL button fails with a clear
+// message and never reaches Meta, which would reject it with error 132000
+// (#574). The failed copy keeps no URL, so the chat doesn't link to a broken
+// address.
+func TestWorker_HandleRecipientJob_MissingButtonParamFailsFast(t *testing.T) {
+	w := testWorker(t)
+	org, account, template, campaign, recipient := createTestCampaignData(t, w)
+
+	template.Buttons = models.JSONBArray{
+		map[string]any{"type": "URL", "text": "Shop", "url": "https://shop.test"},
+		map[string]any{"type": "URL", "text": "Track", "url": "https://shop.test/o/{{1}}"},
+	}
+	require.NoError(t, w.DB.Save(template).Error)
+
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		requests++
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"messages": []map[string]any{{"id": "wamid.never"}},
+		})
+	}))
+	defer server.Close()
+	require.NoError(t, w.DB.Model(account).Update("api_version", "v21.0").Error)
+	w.WhatsApp = whatsapp.NewWithBaseURL(w.Log, server.URL)
+
+	job := &queue.RecipientJob{
+		CampaignID:     campaign.ID,
+		RecipientID:    recipient.ID,
+		OrganizationID: org.ID,
+		PhoneNumber:    recipient.PhoneNumber,
+		RecipientName:  recipient.RecipientName,
+		TemplateParams: recipient.TemplateParams,
+		// Button 1 is the dynamic one. A blank value counts as missing.
+		ButtonParams: models.JSONB{"1": "  "},
+	}
+	require.NoError(t, w.HandleRecipientJob(context.Background(), job))
+
+	assert.Zero(t, requests, "no request should reach Meta")
+
+	var updated models.BulkMessageRecipient
+	require.NoError(t, w.DB.First(&updated, recipient.ID).Error)
+	assert.Equal(t, models.MessageStatusFailed, updated.Status)
+	assert.Contains(t, updated.ErrorMessage, "missing value for URL button 1")
+
+	var updatedCampaign models.BulkMessageCampaign
+	require.NoError(t, w.DB.First(&updatedCampaign, campaign.ID).Error)
+	assert.Equal(t, 1, updatedCampaign.FailedCount)
 }

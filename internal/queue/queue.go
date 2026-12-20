@@ -28,6 +28,9 @@ type RecipientJob struct {
 	// these headers to one variable). Sent separately from TemplateParams to
 	// avoid positional-key collisions between header and body.
 	HeaderParams models.JSONB `json:"header_params"`
+	// ButtonParams holds values for dynamic URL and COPY_CODE buttons, keyed
+	// by the button's index in the template.
+	ButtonParams models.JSONB `json:"button_params"`
 	EnqueuedAt   time.Time    `json:"enqueued_at"`
 }
 

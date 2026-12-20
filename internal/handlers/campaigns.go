@@ -63,6 +63,9 @@ type RecipientRequest struct {
 	// Meta), keyed by the variable's name. Kept separate from TemplateParams
 	// so a positional header {{1}} doesn't collide with body {{1}}.
 	HeaderParams map[string]any `json:"header_params"`
+	// ButtonParams carries values for dynamic URL buttons and COPY_CODE
+	// buttons, keyed by the button's index in the template ("0", "1", ...).
+	ButtonParams map[string]any `json:"button_params"`
 }
 
 // ListCampaigns implements campaign listing

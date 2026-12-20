@@ -486,8 +486,9 @@ func TestApp_StartCampaign_Success(t *testing.T) {
 	account := testutil.CreateTestWhatsAppAccountWith(t, app.DB, org.ID, testutil.WithAccountName("start-account"))
 	template := testutil.CreateTestTemplate(t, app.DB, org.ID, account.Name)
 	campaign := createTestCampaign(t, app, org.ID, template.ID, user.ID, account.Name, models.CampaignStatusDraft)
-	createTestRecipient(t, app, campaign.ID, "+1234567890", models.MessageStatusPending)
+	first := createTestRecipient(t, app, campaign.ID, "+1234567890", models.MessageStatusPending)
 	createTestRecipient(t, app, campaign.ID, "+0987654321", models.MessageStatusPending)
+	require.NoError(t, app.DB.Model(first).Update("button_params", models.JSONB{"0": "abc"}).Error)
 
 	req := testutil.NewJSONRequest(t, nil)
 	testutil.SetAuthContext(req, org.ID, user.ID)
@@ -497,8 +498,13 @@ func TestApp_StartCampaign_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
 
-	// Verify jobs were enqueued
-	assert.Len(t, mockQueue.Jobs, 2)
+	// Verify jobs were enqueued, carrying the recipient's button params
+	require.Len(t, mockQueue.Jobs, 2)
+	for _, job := range mockQueue.Jobs {
+		if job.PhoneNumber == "+1234567890" {
+			assert.Equal(t, "abc", job.ButtonParams["0"])
+		}
+	}
 
 	// Verify campaign status changed
 	var updated models.BulkMessageCampaign
@@ -733,6 +739,7 @@ func TestApp_ImportRecipients_WithTemplateParams(t *testing.T) {
 // worker can hand it to BuildTemplateComponents at send time. Without this,
 // a positional {{1}} header collides with a positional {{1}} body parameter
 // in the flat TemplateParams map (per-component indexing on Meta side).
+// button_params round-trips the same way, keyed by button index (#574).
 func TestApp_ImportRecipients_WithHeaderParams(t *testing.T) {
 	mockQueue := testutil.NewMockQueue()
 	app := newTestApp(t, withQueue(mockQueue))
@@ -749,6 +756,7 @@ func TestApp_ImportRecipients_WithHeaderParams(t *testing.T) {
 				"recipient_name":  "John Doe",
 				"template_params": map[string]any{"1": "John", "2": "SAVE20"},
 				"header_params":   map[string]any{"1": "Summer"},
+				"button_params":   map[string]any{"0": "abc"},
 			},
 		},
 	})
@@ -763,6 +771,8 @@ func TestApp_ImportRecipients_WithHeaderParams(t *testing.T) {
 	require.NoError(t, app.DB.Where("campaign_id = ?", campaign.ID).First(&recipient).Error)
 	require.NotNil(t, recipient.HeaderParams)
 	assert.Equal(t, "Summer", recipient.HeaderParams["1"])
+	require.NotNil(t, recipient.ButtonParams)
+	assert.Equal(t, "abc", recipient.ButtonParams["0"])
 	// TemplateParams stays separate from HeaderParams — same positional key
 	// "1" must not collide.
 	require.NotNil(t, recipient.TemplateParams)
@@ -850,7 +860,8 @@ func TestApp_RetryFailed_Success(t *testing.T) {
 	template := testutil.CreateTestTemplate(t, app.DB, org.ID, account.Name)
 	campaign := createTestCampaign(t, app, org.ID, template.ID, user.ID, account.Name, models.CampaignStatusCompleted)
 	createTestRecipient(t, app, campaign.ID, "+1234567890", models.MessageStatusSent)
-	createTestRecipient(t, app, campaign.ID, "+0987654321", models.MessageStatusFailed)
+	failed := createTestRecipient(t, app, campaign.ID, "+0987654321", models.MessageStatusFailed)
+	require.NoError(t, app.DB.Model(failed).Update("button_params", models.JSONB{"0": "abc"}).Error)
 
 	req := testutil.NewJSONRequest(t, nil)
 	testutil.SetAuthContext(req, org.ID, user.ID)
@@ -860,9 +871,10 @@ func TestApp_RetryFailed_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
 
-	// Verify only failed recipients were enqueued
-	assert.Len(t, mockQueue.Jobs, 1)
+	// Verify only failed recipients were enqueued, with their button params
+	require.Len(t, mockQueue.Jobs, 1)
 	assert.Equal(t, "+0987654321", mockQueue.Jobs[0].PhoneNumber)
+	assert.Equal(t, "abc", mockQueue.Jobs[0].ButtonParams["0"])
 
 	var resp struct {
 		Data struct {

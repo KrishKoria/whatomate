@@ -52,7 +52,11 @@ type BulkMessageRecipient struct {
 	// indexes positional vars per component, so header {{1}} and body {{1}}
 	// are separate values — keeping them in a dedicated map avoids that
 	// collision. Empty when the template has no header variable.
-	HeaderParams      JSONB         `gorm:"type:jsonb;default:'{}'" json:"header_params"`
+	HeaderParams JSONB `gorm:"type:jsonb;default:'{}'" json:"header_params"`
+	// Values for dynamic URL buttons (and COPY_CODE buttons), keyed by the
+	// button's index in the template's buttons array ("0", "1", ...). Empty
+	// when the template has no dynamic button.
+	ButtonParams      JSONB         `gorm:"type:jsonb;default:'{}'" json:"button_params"`
 	Status            MessageStatus `gorm:"size:20;default:'pending'" json:"status"` // pending, sent, delivered, read, failed
 	WhatsAppMessageID string        `gorm:"column:whats_app_message_id;size:100;index" json:"whatsapp_message_id,omitempty"`
 	MessageID         *uuid.UUID    `gorm:"type:uuid" json:"message_id,omitempty"`
