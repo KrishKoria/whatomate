@@ -185,7 +185,8 @@ POST /api/campaigns/{id}/recipients/import
       "phone_number": "+1234567890",
       "recipient_name": "John Doe",
       "template_params": { "customer_name": "John", "coupon": "SAVE20" },
-      "header_params": { "season": "Summer" }
+      "header_params": { "season": "Summer" },
+      "button_params": { "0": "ORD-123" }
     },
     {
       "phone_number": "+0987654321",
@@ -201,6 +202,13 @@ POST /api/campaigns/{id}/recipients/import
 (Meta allows at most one). It's kept separate from `template_params` so a
 positional header `{{1}}` doesn't collide with body `{{1}}`. Omit the field
 entirely for templates without a header variable.
+
+`button_params` is only needed for templates with a URL button that has a
+variable, or a copy code button. Each key is the button's index in the
+template (`"0"` for the first button) and each value is what Meta puts in the
+URL's `{{1}}`, or the code to copy. Buttons without a variable need no value.
+If a recipient has no value for such a button, the worker marks it `failed`
+with a `missing value for URL button 0` error instead of sending it to Meta.
 
 ### Response
 
@@ -258,6 +266,7 @@ The `recipients` array holds every recipient; `total` is the count.
         "status": "delivered",
         "template_params": { "customer_name": "John", "coupon": "SAVE20" },
         "header_params": { "season": "Summer" },
+        "button_params": { "0": "ORD-123" },
         "whatsapp_message_id": "wamid.xxx",
         "error_message": "",
         "sent_at": "2024-01-01T10:00:10Z",
@@ -277,6 +286,7 @@ The `recipients` array holds every recipient; `total` is the count.
 | `status` | string | `pending`, `sent`, `delivered`, `read`, or `failed` |
 | `template_params` | object | Body parameter values used for this recipient |
 | `header_params` | object | TEXT-header parameter values (if any) |
+| `button_params` | object | URL and copy code button values, keyed by button index (if any) |
 | `whatsapp_message_id` | string | Meta message ID once sent |
 | `error_message` | string | Failure reason when `status` is `failed` |
 | `sent_at` / `delivered_at` / `read_at` | string | Delivery timestamps (null until reached) |

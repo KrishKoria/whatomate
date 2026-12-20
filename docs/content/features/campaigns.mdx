@@ -77,6 +77,20 @@ For bulk imports, upload a CSV file with your recipient data:
    +0987654321,Jane Smith,Winter,Jane,SAVE15
    ```
 
+   **Button parameters:** if the template has a URL button with a variable
+   (`https://example.com/{{1}}`) or a copy code button, add a column named
+   `button_<index>`, where the index is the button's position in the template,
+   starting at 0. The button columns come **after** the body parameter columns.
+   For a template whose first button is `https://example.com/track/{{1}}`:
+   ```csv
+   phone,name,customer_name,button_0
+   +1234567890,John Doe,John,ORD-123
+   +0987654321,Jane Smith,Jane,ORD-456
+   ```
+   A recipient with no value for such a button fails with a "missing value"
+   error and is not sent to Meta. Buttons without a variable (quick reply,
+   phone number, plain URL) take no column.
+
    The recipient dialog also provides a **Download sample CSV** link that
    generates a template with the correct columns for your campaign's
    template — no manual setup required.

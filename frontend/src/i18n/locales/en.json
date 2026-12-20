@@ -1810,7 +1810,7 @@
     "cancel": "Cancel campaign",
     "cancelConfirm": "Are you sure you want to cancel this campaign?",
     "clickToUploadCSV": "Click to upload CSV",
-    "csvFormatHint": "CSV should have phone_number column and optional name, param columns",
+    "csvFormatHint": "CSV should have a phone_number column and optional name, header and param columns. For a URL button with a variable or a copy code button, add a button_0, button_1, ... column, numbered from 0 by the button position in the template.",
     "csvUpload": "CSV upload",
     "deleteConfirm": "Are you sure? This cannot be undone.",
     "details": "Details",

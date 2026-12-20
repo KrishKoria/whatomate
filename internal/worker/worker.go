@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,6 +114,7 @@ func (w *Worker) HandleRecipientJob(ctx context.Context, job *queue.RecipientJob
 		RecipientName:  job.RecipientName,
 		TemplateParams: job.TemplateParams,
 		HeaderParams:   job.HeaderParams,
+		ButtonParams:   job.ButtonParams,
 	}
 
 	// Send template message
@@ -141,7 +143,7 @@ func (w *Worker) HandleRecipientJob(ctx context.Context, job *queue.RecipientJob
 		// the recipient's header params, then the template params.
 		header := templateutil.HeaderText(campaign.Template.HeaderType, campaign.Template.HeaderContent,
 			jsonbToStrings(job.HeaderParams), jsonbToStrings(job.TemplateParams))
-		if data := templateutil.TemplateMessageData(header, campaign.Template.Buttons, nil); data != nil {
+		if data := templateutil.TemplateMessageData(header, campaign.Template.Buttons, jsonbToStrings(job.ButtonParams)); data != nil {
 			message.InteractiveData = data
 		}
 		// Store campaign header media so it renders in the chat bubble
@@ -307,9 +309,51 @@ func (w *Worker) sendTemplateMessage(ctx context.Context, account *models.WhatsA
 	// Add auto-generated button components (Flow needs flow_token)
 	flowComponents := whatsapp.AutoButtonComponents(template.Buttons)
 	components = append(components, flowComponents...)
+	// Add URL/COPY_CODE button components with the recipient's values
+	buttonParams, err := dynamicButtonParams(template.Buttons, recipient.ButtonParams)
+	if err != nil {
+		return "", err
+	}
+	components = append(components, whatsapp.ButtonURLParamsToComponents(buttonParams, template.Buttons)...)
 
 	rcpt := whatsapp.Recipient{Phone: recipient.PhoneNumber}
 	return w.WhatsApp.SendTemplateMessage(ctx, waAccount, rcpt, template.Name, template.Language, components)
+}
+
+// dynamicButtonParams picks the recipient's values for the template buttons
+// that take one: URL buttons with a {{variable}} and COPY_CODE buttons. This
+// is the same rule the chat sender uses. Values for other buttons are
+// dropped, since Meta would reject them. A dynamic button with no value is an
+// error, so the recipient fails with a clear message instead of Meta's 132000.
+func dynamicButtonParams(buttons models.JSONBArray, params models.JSONB) (map[string]string, error) {
+	var out map[string]string
+	for i, raw := range buttons {
+		btn, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		btnType, _ := btn["type"].(string)
+		switch btnType {
+		case "URL":
+			url, _ := btn["url"].(string)
+			if !templateutil.ParameterPattern.MatchString(url) {
+				continue
+			}
+		case "COPY_CODE":
+		default:
+			continue
+		}
+		key := strconv.Itoa(i)
+		value := paramString(params[key])
+		if strings.TrimSpace(value) == "" {
+			return nil, fmt.Errorf("missing value for %s button %d", btnType, i)
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[key] = value
+	}
+	return out, nil
 }
 
 // decryptAccountSecrets decrypts the encrypted secrets on a WhatsApp account.

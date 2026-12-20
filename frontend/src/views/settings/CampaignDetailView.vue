@@ -69,6 +69,7 @@ interface Template {
   body_content?: string
   header_type?: string
   header_content?: string
+  buttons?: { type?: string; text?: string; url?: string }[]
 }
 
 interface Recipient {
@@ -198,18 +199,40 @@ const templateBodyParamNames = computed<string[]>(() => {
   return extractParamNames(selectedTemplate.value.body_content)
 })
 
-// Concatenated list (header first if present, then body). Used purely to
-// render the input slot count / example placeholders — the actual recipient
-// payload splits header and body back apart.
+// Buttons that need a value per recipient: URL buttons with a {{variable}}
+// and COPY_CODE buttons (same rule as sending a template from the chat).
+// Values are keyed by the button's index in the template.
+const templateButtonParams = computed<{ index: number; type: string }[]>(() => {
+  const out: { index: number; type: string }[] = []
+  ;(selectedTemplate.value?.buttons ?? []).forEach((btn, index) => {
+    if (btn?.type === 'COPY_CODE') {
+      out.push({ index, type: 'COPY_CODE' })
+    } else if (btn?.type === 'URL' && /\{\{[^}]+\}\}/.test(btn.url || '')) {
+      out.push({ index, type: 'URL' })
+    }
+  })
+  return out
+})
+
+const buttonColumn = (index: number) => `button_${index}`
+
+// Concatenated list (header first if present, then body, then buttons). Used
+// purely to render the input slot count / example placeholders — the actual
+// recipient payload splits header, body and buttons back apart.
 const templateParamNames = computed<string[]>(() => {
   const list: string[] = []
   if (templateHeaderParamName.value) list.push('header')
   list.push(...templateBodyParamNames.value)
+  list.push(...templateButtonParams.value.map(b => buttonColumn(b.index)))
   return list
 })
 
 function exampleValue(name: string, index: number): string {
   if (name === 'header') return 'Summer'
+  if (/^button_\d+$/.test(name)) {
+    const btn = templateButtonParams.value.find(b => buttonColumn(b.index) === name)
+    return btn?.type === 'COPY_CODE' ? 'SAVE20' : 'abc123'
+  }
   if (/^\d+$/.test(name)) return `value${index + 1}`
   if (name.toLowerCase().includes('name')) return 'John Doe'
   if (name.toLowerCase().includes('order')) return 'ORD-123'
@@ -234,6 +257,9 @@ const manualEntryFormat = computed(() => {
   }
   for (const p of templateBodyParamNames.value) {
     labels.push(/^\d+$/.test(p) ? `param${p}` : p)
+  }
+  for (const b of templateButtonParams.value) {
+    labels.push(buttonColumn(b.index))
   }
   if (labels.length === 0) return 'phone_number, name (optional)'
   return `phone_number, name, ${labels.join(', ')}`
@@ -573,7 +599,8 @@ const manualInputValidation = computed(() => {
     }
     seenPhones.add(phone)
 
-    // Layout: phone, name, <header_value if any>, <body_val_1>, ..., <body_val_n>
+    // Layout: phone, name, <header_value if any>, <body_val_1>, ..., <body_val_n>,
+    // <button_val_1>, ..., <button_val_m>
     // Name (parts[1]) is optional — accept blank — but the column count must
     // match the template so values don't shift into the wrong slot.
     const provided = parts.slice(2).filter((p: string) => p.length > 0).length
@@ -616,11 +643,14 @@ async function addRecipients() {
     return
   }
 
-  // Layout: phone, name, <header value if any>, <body_val_1>, ..., <body_val_n>
+  // Layout: phone, name, <header value if any>, <body_val_1>, ..., <body_val_n>,
+  // <button_val_1>, ..., <button_val_m>
   // Header and body values are split into separate payload keys so a
-  // positional header {{1}} doesn't collide with body {{1}}.
+  // positional header {{1}} doesn't collide with body {{1}}. Button values go
+  // under button_params, keyed by the button's index in the template.
   const headerName = templateHeaderParamName.value
   const bodyNames = templateBodyParamNames.value
+  const buttons = templateButtonParams.value
   const recipientsList = lines.map(line => {
     const parts = line.split(',').map(p => p.trim())
     const recipient: {
@@ -628,6 +658,7 @@ async function addRecipients() {
       recipient_name?: string
       template_params?: Record<string, any>
       header_params?: Record<string, any>
+      button_params?: Record<string, string>
     } = {
       phone_number: parts[0].replace(/[^\d+]/g, ''),
     }
@@ -653,6 +684,18 @@ async function addRecipients() {
     }
     if (Object.keys(params).length > 0) {
       recipient.template_params = params
+    }
+    cursor += bodyNames.length
+
+    const buttonParams: Record<string, string> = {}
+    buttons.forEach((b, i) => {
+      const val = parts[cursor + i]
+      if (val && val.length > 0) {
+        buttonParams[String(b.index)] = val
+      }
+    })
+    if (Object.keys(buttonParams).length > 0) {
+      recipient.button_params = buttonParams
     }
     return recipient
   })
@@ -688,6 +731,7 @@ const csvColumns = computed<string[]>(() => {
   const cols = ['phone_number', 'name']
   if (templateHeaderParamName.value) cols.push('header')
   for (const p of templateBodyParamNames.value) cols.push(p)
+  for (const b of templateButtonParams.value) cols.push(buttonColumn(b.index))
   return cols
 })
 
@@ -765,12 +809,25 @@ async function addRecipientsFromCSV() {
       }
     }
 
+    // Button columns are named button_<index>, after the button's position in
+    // the template.
+    const buttonCols = templateButtonParams.value.map(b => ({
+      index: b.index,
+      colIdx: headers.findIndex(h => h === buttonColumn(b.index)),
+    }))
+    // Reserve every button_<n> column, so it can't be taken as a body param
+    // by the positional fallback below.
+    const reservedButtonIdx = headers
+      .map((h, idx) => (/^button_\d+$/.test(h) ? idx : -1))
+      .filter(idx => idx !== -1)
+
     const bodyNames = templateBodyParamNames.value
     const recipientsList: {
       phone_number: string
       recipient_name?: string
       template_params?: Record<string, any>
       header_params?: Record<string, any>
+      button_params?: Record<string, string>
     }[] = []
 
     for (let i = 1; i < lines.length; i++) {
@@ -783,6 +840,7 @@ async function addRecipientsFromCSV() {
         recipient_name?: string
         template_params?: Record<string, any>
         header_params?: Record<string, any>
+        button_params?: Record<string, string>
       } = { phone_number: phone }
 
       if (nameIndex !== -1 && values[nameIndex]?.trim()) {
@@ -796,6 +854,16 @@ async function addRecipientsFromCSV() {
         const v = values[headerColIdx]?.trim()
         if (v) recipient.header_params = { [headerName]: v }
         usedIndices.add(headerColIdx)
+      }
+
+      for (const idx of reservedButtonIdx) usedIndices.add(idx)
+      const buttonParams: Record<string, string> = {}
+      for (const { index, colIdx } of buttonCols) {
+        const v = colIdx !== -1 ? values[colIdx]?.trim() : ''
+        if (v) buttonParams[String(index)] = v
+      }
+      if (Object.keys(buttonParams).length > 0) {
+        recipient.button_params = buttonParams
       }
 
       if (bodyNames.length > 0) {
@@ -1270,7 +1338,7 @@ onUnmounted(() => {
     <div v-if="addRecipientsTab === 'csv'" role="tabpanel">
       <div class="vstack gap-2">
         <small class="text-light">
-          {{ $t('campaigns.csvFormatHint', 'CSV must include a phone_number (or phone, mobile, number) column. Optionally include a name column. For templates with a TEXT header variable, add a "header" column. Then one column per body parameter.') }}
+          {{ $t('campaigns.csvFormatHint', 'CSV must include a phone_number (or phone, mobile, number) column. Optionally include a name column. For templates with a TEXT header variable, add a "header" column. Then one column per body parameter. For templates with a URL button that has a variable, or a copy code button, add a button_0, button_1, ... column, numbered from 0 by the button position in the template.') }}
         </small>
         <div class="hstack justify-between">
           <code>{{ csvHeaderRow }}</code>

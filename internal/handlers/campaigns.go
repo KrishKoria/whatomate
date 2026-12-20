@@ -470,6 +470,7 @@ func (a *App) StartCampaign(r *fastglue.Request) error {
 			RecipientName:  recipient.RecipientName,
 			TemplateParams: recipient.TemplateParams,
 			HeaderParams:   recipient.HeaderParams,
+			ButtonParams:   recipient.ButtonParams,
 		}
 	}
 
@@ -632,6 +633,7 @@ func (a *App) RetryFailed(r *fastglue.Request) error {
 			RecipientName:  recipient.RecipientName,
 			TemplateParams: recipient.TemplateParams,
 			HeaderParams:   recipient.HeaderParams,
+			ButtonParams:   recipient.ButtonParams,
 		}
 	}
 
@@ -713,6 +715,7 @@ func (a *App) ImportRecipients(r *fastglue.Request) error {
 			RecipientName:  rec.RecipientName,
 			TemplateParams: models.JSONB(rec.TemplateParams),
 			HeaderParams:   models.JSONB(rec.HeaderParams),
+			ButtonParams:   models.JSONB(rec.ButtonParams),
 			Status:         models.MessageStatusPending,
 		})
 	}
